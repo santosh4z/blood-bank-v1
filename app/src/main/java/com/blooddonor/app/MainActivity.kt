@@ -308,17 +308,7 @@ fun AuthScreen(repo: Repo, onLogin: (User) -> Unit) {
     var bg by remember { mutableStateOf("O+") }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        Box(
-            Modifier.fillMaxWidth()
-                .background(Brush.verticalGradient(listOf(Deep, Crimson)))
-                .padding(start = 28.dp, top = 56.dp, end = 28.dp, bottom = 40.dp)
-        ) {
-            Column {
-                Text("BloodLink", color = Color.White, fontSize = 40.sp, fontWeight = FontWeight.Bold, letterSpacing = (-1).sp)
-                Spacer(Modifier.height(6.dp))
-                Text("Find a verified donor in minutes, not hours.", color = Color.White.copy(alpha = 0.85f), fontSize = 16.sp)
-            }
-        }
+        AuthHero()
         Column(Modifier.padding(24.dp)) {
             Row(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color(0xFFEDEDF0)).padding(4.dp)
@@ -452,7 +442,7 @@ fun DonorHero(repo: Repo, me: User) {
     }
     Box(
         Modifier.padding(16.dp).fillMaxWidth().clip(RoundedCornerShape(24.dp))
-            .background(Brush.linearGradient(listOf(Deep, Crimson))).padding(22.dp)
+                        .heroArt().padding(22.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -829,8 +819,7 @@ fun SectionTitle(text: String) =
     Text(text, Modifier.padding(start = 20.dp, top = 16.dp, bottom = 6.dp), fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
 
 @Composable
-fun Empty(text: String) =
-    Text(text, Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 20.dp), color = Muted, textAlign = TextAlign.Center, fontSize = 14.sp)
+fun Empty(text: String) = EmptyArt(text)
 
 @Composable
 fun Banner(text: String) {
