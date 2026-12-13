@@ -18,6 +18,11 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -60,6 +65,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
+import java.util.Calendar
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -211,8 +217,15 @@ class Repo(ctx: Context) {
         private set
     var theme by mutableStateOf(prefs.getString("theme", "System") ?: "System")
         private set
+    var sound by mutableStateOf(prefs.getBoolean("sound", true))
+        private set
+    var seenWelcome by mutableStateOf(prefs.getBoolean("welcome", false))
+        private set
+    var splashDone by mutableStateOf(false)
+        private set
 
     init {
+        Sfx.enabled = sound
         load()
         if (users.none { it.role == "Admin" }) {
             addUser("Administrator", "admin@blood.app", "admin123", "Admin", "Pune", "", "", "", verified = true)
@@ -223,6 +236,9 @@ class Repo(ctx: Context) {
     private fun newId() = UUID.randomUUID().toString()
 
     fun updateTheme(t: String) { theme = t; prefs.edit().putString("theme", t).apply() }
+    fun updateSound(b: Boolean) { sound = b; Sfx.enabled = b; prefs.edit().putBoolean("sound", b).apply() }
+    fun markWelcomeSeen() { seenWelcome = true; prefs.edit().putBoolean("welcome", true).apply() }
+    fun finishSplash() { splashDone = true }
 
     // ---- rules
     fun isEligible(u: User) = u.available && (u.lastDonation == 0L || now() - u.lastDonation >= GAP_DAYS * DAY)
@@ -422,7 +438,7 @@ class MainActivity : ComponentActivity() {
             val dark = when (repo.theme) { "Dark" -> true; "Light" -> false; else -> isSystemInDarkTheme() }
             val colors = if (dark) DarkColors else LightColors
             val view = LocalView.current
-            val loggedOut = repo.uid == null
+            val loggedOut = repo.uid == null || !repo.splashDone
             SideEffect {
                 window.statusBarColor = if (loggedOut) 0xFF5C0610.toInt() else colors.background.toArgb()
                 window.navigationBarColor = colors.surface.toArgb()
@@ -440,7 +456,20 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun App(repo: Repo) {
     val me = repo.users.firstOrNull { it.id == repo.uid }
-    if (me == null) AuthScreen(repo) else HomeScreen(repo, me)
+    val stage = when {
+        !repo.splashDone -> 0
+        me == null && !repo.seenWelcome -> 1
+        me == null -> 2
+        else -> 3
+    }
+    Crossfade(targetState = stage, label = "stage") { s ->
+        when (s) {
+            0 -> SplashScreen { repo.finishSplash() }
+            1 -> WelcomeScreen { repo.markWelcomeSeen() }
+            2 -> AuthScreen(repo)
+            else -> if (me != null) HomeScreen(repo, me)
+        }
+    }
 }
 
 // ================================================================ auth
@@ -469,7 +498,7 @@ fun AuthScreen(repo: Repo) {
     var org by remember { mutableStateOf("") }
     var role by remember { mutableStateOf("Donor") }
     var bg by remember { mutableStateOf("O+") }
-    val done: (String?) -> Unit = { err -> if (err != null) toast(ctx, err) }
+    val done: (String?) -> Unit = { err -> if (err != null) { toast(ctx, err); Sfx.error() } else Sfx.success() }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Box(Modifier.fillMaxWidth()) {
@@ -556,7 +585,7 @@ fun HomeScreen(repo: Repo, me: User) {
             NavigationBar(containerColor = cs.surface) {
                 tabs.forEachIndexed { i, (label, icon) ->
                     NavigationBarItem(
-                        selected = tab == i, onClick = { tab = i },
+                        selected = tab == i, onClick = { if (tab != i) Sfx.tap(); tab = i },
                         icon = {
                             if (label == "Alerts" && unread > 0) BadgedBox(badge = { Badge { Text("${minOf(unread, 99)}") } }) { Icon(icon, label) }
                             else Icon(icon, label)
@@ -579,7 +608,7 @@ fun HomeScreen(repo: Repo, me: User) {
                 "Members" -> MembersScreen(repo)
                 "Requests" -> when (me.role) {
                     "Admin" -> AllRequests(repo)
-                    "Hospital" -> HospitalRequests(repo, me)
+                    "Hospital" -> HospitalRequests(repo, me) { tab = tabs.indexOfFirst { it.first == "New" } }
                     else -> DonorRequests(repo, me)
                 }
                 "New" -> NewRequest(repo, me) { tab = 0 }
@@ -593,6 +622,60 @@ fun HomeScreen(repo: Repo, me: User) {
 
 // ================================================================ donor
 
+val TIPS = listOf(
+    "One donation can help save up to 3 lives.",
+    "Drink plenty of water and eat well before you donate.",
+    "Giving blood takes about 10 minutes. The whole visit is usually under an hour.",
+    "O- is the universal donor type, vital in emergencies.",
+    "Your body replaces the plasma within 24 hours and red cells within weeks.",
+    "Whole-blood donors should wait at least 3 months between donations."
+)
+
+fun greeting(): String {
+    val h = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+    return when { h < 12 -> "Good morning"; h < 17 -> "Good afternoon"; else -> "Good evening" }
+}
+
+@Composable
+fun GreetingHeader(name: String) {
+    Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 4.dp)) {
+        Text("${greeting()},", color = cs.onSurfaceVariant, fontSize = 15.sp)
+        Text(name, color = cs.onBackground, fontSize = 30.sp, fontWeight = FontWeight.Black, letterSpacing = (-0.5).sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+fun CriticalStrip(count: Int) {
+    val t = rememberInfiniteTransition(label = "critical")
+    val a by t.animateFloat(0.10f, 0.28f, infiniteRepeatable(tween(900), RepeatMode.Reverse), label = "a")
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).clip(RoundedCornerShape(18.dp))
+            .background(Color(0xFFE5484D).copy(alpha = a)).padding(14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(Icons.Filled.Warning, null, tint = Color(0xFFE5484D))
+        Spacer(Modifier.width(10.dp))
+        Text("$count critical request(s) can use your blood right now.", color = cs.onSurface, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+    }
+}
+
+@Composable
+fun TipCard() {
+    val tip = TIPS[((now() / DAY) % TIPS.size).toInt()]
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).clip(RoundedCornerShape(20.dp))
+            .background(cs.surface).padding(14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        CuteDrop(34.dp)
+        Spacer(Modifier.width(12.dp))
+        Column {
+            Text("Did you know?", fontWeight = FontWeight.SemiBold, color = cs.primary, fontSize = 13.sp)
+            Text(tip, fontSize = 14.sp, color = cs.onSurface)
+        }
+    }
+}
+
 @Composable
 fun DonorRequests(repo: Repo, me: User) {
     val ctx = LocalContext.current
@@ -600,10 +683,22 @@ fun DonorRequests(repo: Repo, me: User) {
     val open = repo.requests
         .filter { it.status == "Open" && canGive(me.bloodGroup, it.bloodGroup) && it.city.trim().equals(me.city.trim(), true) }
         .sortedWith(reqOrder)
+    val critical = open.count { it.urgency == "Critical" }
+    val given = repo.donations.count { it.donorId == me.id }
     val canAccept = me.verified && repo.isEligible(me)
 
     LazyColumn(contentPadding = PaddingValues(bottom = 20.dp)) {
+        item { GreetingHeader(me.name.substringBefore(' ')) }
         item { DonorHero(repo, me) }
+        item {
+            Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Stat("Donations", given.toString(), Modifier.weight(1f))
+                Stat("Lives helped", (given * 3).toString(), Modifier.weight(1f))
+                Stat("Can help now", open.size.toString(), Modifier.weight(1f))
+            }
+        }
+        if (critical > 0) item { CriticalStrip(critical) }
+        item { TipCard() }
         if (!me.verified) item { Banner("Your account is waiting for admin verification. You can accept requests once verified.") }
         if (mine.isNotEmpty()) {
             item { SectionTitle("You accepted") }
@@ -621,7 +716,12 @@ fun DonorRequests(repo: Repo, me: User) {
             RequestCard(r, if (r.bloodGroup != me.bloodGroup) "Your ${me.bloodGroup} blood is compatible" else null) {
                 IconButton(onClick = { shareText(ctx, requestText(r)) }) { Icon(Icons.Filled.Share, "Share", tint = cs.onSurfaceVariant) }
                 Button(
-                    onClick = { repo.accept(me, r) { err -> toast(ctx, err ?: "Accepted. The hospital has your number.") } },
+                    onClick = {
+                        repo.accept(me, r) { err ->
+                            if (err == null) Sfx.success() else Sfx.error()
+                            toast(ctx, err ?: "Accepted. The hospital has your number.")
+                        }
+                    },
                     enabled = canAccept, shape = RoundedCornerShape(12.dp)
                 ) { Text("Accept") }
             }
@@ -677,17 +777,54 @@ fun DonorHero(repo: Repo, me: User) {
 // ================================================================ hospital
 
 @Composable
-fun HospitalRequests(repo: Repo, me: User) {
+fun HospitalRequests(repo: Repo, me: User, onNew: () -> Unit) {
     val ctx = LocalContext.current
     var filter by remember { mutableStateOf("Active") }
-    val list = repo.requests.filter { it.hospitalId == me.id }.filter {
+    val all = repo.requests.filter { it.hospitalId == me.id }
+    val list = all.filter {
         filter == "All" || (filter == "Active" && it.active) || (filter == "Closed" && !it.active)
     }.sortedWith(reqOrder)
+    val ready = repo.users.count {
+        it.role == "Donor" && it.verified && it.city.trim().equals(me.city.trim(), true) && repo.isEligible(it)
+    }
 
     LazyColumn(contentPadding = PaddingValues(top = 8.dp, bottom = 20.dp)) {
+        item { GreetingHeader(me.displayName) }
+        item {
+            Box(
+                Modifier.padding(16.dp).fillMaxWidth().clip(RoundedCornerShape(26.dp))
+                    .background(Brush.linearGradient(listOf(Deep, Crimson))).padding(22.dp)
+            ) {
+                CuteEcg(Color.White.copy(alpha = 0.16f), Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(64.dp))
+                CuteDrop(64.dp, Modifier.align(Alignment.TopEnd))
+                Column(Modifier.padding(end = 70.dp)) {
+                    Text("$ready", color = Color.White, fontSize = 48.sp, fontWeight = FontWeight.Black, letterSpacing = (-1.5).sp)
+                    Text("donor(s) ready in ${me.city}", color = Color.White.copy(alpha = 0.9f), fontSize = 15.sp)
+                    Spacer(Modifier.height(16.dp))
+                    Button(
+                        onClick = onNew, enabled = me.verified, shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color.White, contentColor = Crimson,
+                            disabledContainerColor = Color.White.copy(alpha = 0.4f), disabledContentColor = Color.White
+                        )
+                    ) {
+                        Icon(Icons.Filled.Add, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp))
+                        Text("New blood request", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+        item {
+            Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Stat("Waiting", all.count { it.status == "Open" }.toString(), Modifier.weight(1f))
+                Stat("Accepted", all.count { it.status == "Accepted" }.toString(), Modifier.weight(1f))
+                Stat("Fulfilled", all.count { it.status == "Fulfilled" }.toString(), Modifier.weight(1f))
+            }
+        }
         if (!me.verified) item { Banner("Your hospital is waiting for admin verification. You can post requests once verified.") }
+        item { SectionTitle("Your requests") }
         item { Box(Modifier.padding(horizontal = 16.dp)) { ChoiceRow(listOf("Active", "Closed", "All"), filter, perRow = 3) { filter = it } } }
-        if (list.isEmpty()) item { Empty("Nothing here. Tap New to post a blood request.") }
+        if (list.isEmpty()) item { Empty("Nothing here. Tap New blood request to ask for help.") }
         items(list) { r ->
             val donor = repo.users.firstOrNull { it.id == r.donorId }
             val extra = when {
@@ -698,10 +835,10 @@ fun HospitalRequests(repo: Repo, me: User) {
             }
             RequestCard(r, extra, donor.takeIf { r.status != "Open" }) {
                 if (r.status == "Open") IconButton(onClick = { shareText(ctx, requestText(r)) }) { Icon(Icons.Filled.Share, "Share", tint = cs.primary) }
-                if (r.active) OutlinedButton(onClick = { repo.cancel(r) }, shape = RoundedCornerShape(12.dp)) { Text("Cancel") }
+                if (r.active) OutlinedButton(onClick = { Sfx.tap(); repo.cancel(r) }, shape = RoundedCornerShape(12.dp)) { Text("Cancel") }
                 if (r.status == "Accepted" && donor != null) {
                     IconButton(onClick = { dial(ctx, donor.phone) }) { Icon(Icons.Filled.Call, "Call donor", tint = cs.primary) }
-                    Button(onClick = { repo.fulfil(r); toast(ctx, "Marked fulfilled.") }, shape = RoundedCornerShape(12.dp)) {
+                    Button(onClick = { Sfx.success(); repo.fulfil(r); toast(ctx, "Marked fulfilled.") }, shape = RoundedCornerShape(12.dp)) {
                         Text("Fulfilled")
                     }
                 }
@@ -738,6 +875,7 @@ fun NewRequest(repo: Repo, me: User, onDone: () -> Unit) {
                 contact.isBlank() -> toast(ctx, "Add a contact number.")
                 else -> {
                     val alerted = repo.postRequest(me, bg, n, urgency, contact, note)
+                    Sfx.success()
                     toast(ctx, "Request posted. $alerted donor(s) alerted.")
                     onDone()
                 }
@@ -837,7 +975,7 @@ fun MembersScreen(repo: Repo) {
         item { SectionTitle("Waiting for verification (${pending.size})") }
         if (pending.isEmpty()) item { Empty("Everyone is verified.") }
         items(pending) { u ->
-            UserRow(u) { Button(onClick = { repo.setVerified(u.id, true) }, shape = RoundedCornerShape(12.dp)) { Text("Verify") } }
+            UserRow(u) { Button(onClick = { Sfx.success(); repo.setVerified(u.id, true) }, shape = RoundedCornerShape(12.dp)) { Text("Verify") } }
         }
         item { SectionTitle("Verified members") }
         item {
@@ -985,6 +1123,19 @@ fun ProfileScreen(repo: Repo, me: User) {
         item {
             Box(Modifier.padding(horizontal = 16.dp)) {
                 ChoiceRow(listOf("System", "Light", "Dark"), repo.theme, perRow = 3) { repo.updateTheme(it) }
+            }
+        }
+        item {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
+                    .clip(RoundedCornerShape(16.dp)).background(cs.surface).padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Sound effects", fontWeight = FontWeight.Medium, color = cs.onSurface)
+                    Text("Soft chimes and taps", fontSize = 12.sp, color = cs.onSurfaceVariant)
+                }
+                Switch(checked = repo.sound, onCheckedChange = { repo.updateSound(it); if (it) Sfx.success() })
             }
         }
         item {
