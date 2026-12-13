@@ -3,13 +3,25 @@
 package com.blooddonor.app
 
 import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
+import android.net.Uri
 import android.os.Bundle
+import android.util.Base64
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -27,61 +39,100 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
 
-// ---------------------------------------------------------------- theme
+// ================================================================ theme
 
 val Crimson = Color(0xFF9D0B1A)
 val Deep = Color(0xFF5C0610)
-val Bg = Color(0xFFF6F6F8)
-val Ink = Color(0xFF1B1C20)
-val Muted = Color(0xFF6B6E76)
-val Line = Color(0xFFE3E4E8)
-val Soft = Color(0xFFFCE8EA)
+val Green = Color(0xFF3FA56B)
+val Amber = Color(0xFFE69A3C)
 
-private val AppColors = lightColorScheme(
+private val LightColors = lightColorScheme(
     primary = Crimson, onPrimary = Color.White, secondary = Deep,
-    background = Bg, surface = Color.White, onBackground = Ink, onSurface = Ink,
-    primaryContainer = Soft, onPrimaryContainer = Deep, surfaceVariant = Color(0xFFEFEFF2)
+    background = Color(0xFFF6F6F8), onBackground = Color(0xFF1B1C20),
+    surface = Color.White, onSurface = Color(0xFF1B1C20),
+    surfaceVariant = Color(0xFFEFEFF2), onSurfaceVariant = Color(0xFF6B6E76),
+    outlineVariant = Color(0xFFE3E4E8),
+    primaryContainer = Color(0xFFFCE8EA), onPrimaryContainer = Deep
 )
 
-// ---------------------------------------------------------------- data
+private val DarkColors = darkColorScheme(
+    primary = Color(0xFFE5484D), onPrimary = Color.White, secondary = Color(0xFFFF8A8F),
+    background = Color(0xFF111113), onBackground = Color(0xFFECECEE),
+    surface = Color(0xFF1C1C1F), onSurface = Color(0xFFECECEE),
+    surfaceVariant = Color(0xFF26262A), onSurfaceVariant = Color(0xFFA0A0A8),
+    outlineVariant = Color(0xFF2E2E33),
+    primaryContainer = Color(0xFF3A1518), onPrimaryContainer = Color(0xFFFFB3B6)
+)
+
+val cs: ColorScheme
+    @Composable @ReadOnlyComposable get() = MaterialTheme.colorScheme
+
+// ================================================================ data
 
 val BLOOD_GROUPS = listOf("A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-")
 val URGENCY = listOf("Critical", "Urgent", "Normal")
 const val DAY = 86_400_000L
 const val GAP_DAYS = 90
 
-data class User(
-    val id: Long, val name: String, val email: String, val passHash: String, val salt: String,
-    val role: String, val city: String, val phone: String, val bloodGroup: String = "",
-    val lastDonation: Long = 0L, val available: Boolean = true, val verified: Boolean = false,
-    val org: String = ""
+/** Which recipient groups each donor group can give to. */
+val CAN_GIVE = mapOf(
+    "O-" to BLOOD_GROUPS,
+    "O+" to listOf("O+", "A+", "B+", "AB+"),
+    "A-" to listOf("A-", "A+", "AB-", "AB+"),
+    "A+" to listOf("A+", "AB+"),
+    "B-" to listOf("B-", "B+", "AB-", "AB+"),
+    "B+" to listOf("B+", "AB+"),
+    "AB-" to listOf("AB-", "AB+"),
+    "AB+" to listOf("AB+")
 )
+
+fun canGive(donor: String, recipient: String) = CAN_GIVE[donor]?.contains(recipient) == true
+
+data class User(
+    val id: String, val name: String, val email: String, val passHash: String, val salt: String,
+    val role: String, val city: String, val phone: String, val bloodGroup: String,
+    val lastDonation: Long, val available: Boolean, val verified: Boolean, val org: String,
+    val photo: String, val joined: Long
+) {
+    val displayName get() = org.ifBlank { name }
+}
 
 data class BloodReq(
-    val id: Long, val hospitalId: Long, val hospitalName: String, val bloodGroup: String,
+    val id: String, val hospitalId: String, val hospitalName: String, val bloodGroup: String,
     val units: Int, val urgency: String, val city: String, val contact: String, val note: String,
-    val status: String, val donorId: Long = 0L, val created: Long, val closed: Long = 0L
-)
+    val status: String, val donorId: String, val created: Long, val closed: Long
+) {
+    val shortId get() = id.take(5).uppercase()
+    val active get() = status == "Open" || status == "Accepted"
+}
 
-data class Donation(val id: Long, val donorId: Long, val requestId: Long, val date: Long, val units: Int, val hospitalName: String)
-data class Notice(val id: Long, val userId: Long, val msg: String, val time: Long)
+data class Donation(val id: String, val donorId: String, val requestId: String, val date: Long, val hospitalName: String)
+data class Notice(val id: String, val userId: String, val msg: String, val time: Long)
 
 fun now() = System.currentTimeMillis()
 fun hash(p: String, salt: String): String =
@@ -89,134 +140,231 @@ fun hash(p: String, salt: String): String =
 fun fmt(t: Long): String = SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(Date(t))
 fun fmtTime(t: Long): String = SimpleDateFormat("dd MMM, hh:mm a", Locale.getDefault()).format(Date(t))
 fun urgencyRank(u: String) = URGENCY.indexOf(u).let { if (it < 0) 9 else it }
-val reqOrder = compareBy<BloodReq>({ urgencyRank(it.urgency) }, { -it.created })
+val reqOrder = compareBy<BloodReq>({ if (it.active) 0 else 1 }, { urgencyRank(it.urgency) }, { -it.created })
+fun initials(n: String) = n.split(" ").filter { it.isNotBlank() }.take(2).joinToString("") { it.first().uppercase() }.ifBlank { "?" }
+fun toast(ctx: Context, msg: String) = Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
+
+fun dial(ctx: Context, phone: String) {
+    try { ctx.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${phone.trim()}"))) } catch (e: Exception) { toast(ctx, "No dialer app found.") }
+}
+
+fun shareText(ctx: Context, text: String) {
+    val send = Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, text) }
+    ctx.startActivity(Intent.createChooser(send, "Share via"))
+}
+
+fun requestText(r: BloodReq) =
+    "${r.urgency.uppercase()} blood request\n" +
+        "Blood group: ${r.bloodGroup} (${r.units} unit(s))\n" +
+        "Hospital: ${r.hospitalName}, ${r.city}\n" +
+        "Contact: ${r.contact}\n" +
+        (if (r.note.isNotBlank()) "${r.note}\n" else "") +
+        "Shared via BloodLink"
+
+/** Reads a gallery image, fixes rotation, crops it square and shrinks it to a small JPEG (Base64). */
+fun encodePhoto(ctx: Context, uri: Uri): String? {
+    return try {
+        val cr = ctx.contentResolver
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        cr.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        var sample = 1
+        while (bounds.outWidth / (sample * 2) >= 320 && bounds.outHeight / (sample * 2) >= 320) sample *= 2
+        val raw = cr.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
+        } ?: return null
+        val orientation = cr.openInputStream(uri)?.use {
+            ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+        } ?: ExifInterface.ORIENTATION_NORMAL
+        val degrees = when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+            ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+            ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+            else -> 0f
+        }
+        val side = minOf(raw.width, raw.height)
+        val square = Bitmap.createBitmap(raw, (raw.width - side) / 2, (raw.height - side) / 2, side, side)
+        var small = Bitmap.createScaledBitmap(square, 256, 256, true)
+        if (degrees != 0f) small = Bitmap.createBitmap(small, 0, 0, 256, 256, Matrix().apply { postRotate(degrees) }, true)
+        val out = ByteArrayOutputStream()
+        small.compress(Bitmap.CompressFormat.JPEG, 75, out)
+        Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+    } catch (e: Exception) {
+        null
+    }
+}
 
 private inline fun JSONArray.eachObj(f: (JSONObject) -> Unit) {
     for (i in 0 until length()) f(getJSONObject(i))
 }
 
-// ---------------------------------------------------------------- repository (local database)
+// ================================================================ repository (stored on the phone)
 
 class Repo(ctx: Context) {
-    private val prefs = ctx.getSharedPreferences("bloodlink", Context.MODE_PRIVATE)
+    private val prefs = ctx.getSharedPreferences("bloodlink3", Context.MODE_PRIVATE)
     val users = mutableStateListOf<User>()
     val requests = mutableStateListOf<BloodReq>()
     val donations = mutableStateListOf<Donation>()
     val notices = mutableStateListOf<Notice>()
-    private var nextId = 1L
 
-    var sessionId: Long
-        get() = prefs.getLong("session", 0L)
-        set(v) { prefs.edit().putLong("session", v).apply() }
+    var uid by mutableStateOf<String?>(prefs.getString("session", null))
+        private set
+    var theme by mutableStateOf(prefs.getString("theme", "System") ?: "System")
+        private set
 
     init {
         load()
         if (users.none { it.role == "Admin" }) {
-            val s = UUID.randomUUID().toString()
-            users.add(User(newId(), "Administrator", "admin@blood.app", hash("admin123", s), s, "Admin", "Pune", "", verified = true))
+            addUser("Administrator", "admin@blood.app", "admin123", "Admin", "Pune", "", "", "", verified = true)
             save()
         }
     }
 
-    private fun newId() = nextId++
+    private fun newId() = UUID.randomUUID().toString()
+
+    fun updateTheme(t: String) { theme = t; prefs.edit().putString("theme", t).apply() }
 
     // ---- rules
     fun isEligible(u: User) = u.available && (u.lastDonation == 0L || now() - u.lastDonation >= GAP_DAYS * DAY)
     fun nextEligible(u: User) = u.lastDonation + GAP_DAYS * DAY
     fun matchingDonors(r: BloodReq) = users.filter {
-        it.role == "Donor" && it.verified && it.bloodGroup == r.bloodGroup &&
+        it.role == "Donor" && it.verified && canGive(it.bloodGroup, r.bloodGroup) &&
             it.city.trim().equals(r.city.trim(), ignoreCase = true) && isEligible(it)
     }
 
     // ---- accounts
-    fun register(name: String, email: String, pass: String, role: String, city: String, phone: String, bg: String, org: String): String? {
-        val mail = email.trim().lowercase()
-        if (name.isBlank() || city.isBlank() || phone.isBlank()) return "Fill in name, city and phone."
-        if (!mail.contains("@") || !mail.contains(".")) return "Enter a valid email address."
-        if (pass.length < 6) return "Password must be at least 6 characters."
-        if (role == "Hospital" && org.isBlank()) return "Enter the hospital name."
-        if (users.any { it.email == mail }) return "An account with this email already exists."
-        val s = UUID.randomUUID().toString()
-        val u = User(newId(), name.trim(), mail, hash(pass, s), s, role, city.trim(), phone.trim(),
-            bloodGroup = if (role == "Donor") bg else "", org = org.trim())
+    private fun addUser(
+        name: String, email: String, pass: String, role: String, city: String, phone: String,
+        bg: String, org: String, verified: Boolean = false, lastDonation: Long = 0L
+    ): User {
+        val salt = UUID.randomUUID().toString()
+        val u = User(
+            id = newId(), name = name.trim(), email = email.trim().lowercase(), passHash = hash(pass, salt), salt = salt,
+            role = role, city = city.trim(), phone = phone.trim(), bloodGroup = bg, lastDonation = lastDonation,
+            available = true, verified = verified, org = org.trim(), photo = "", joined = now()
+        )
         users.add(u)
-        notify(u.id, "Welcome to BloodLink. An admin will verify your account shortly.")
-        users.filter { it.role == "Admin" }.forEach { notify(it.id, "New ${role.lowercase()} waiting for verification: ${u.name}") }
-        save()
-        return null
+        return u
     }
 
-    fun login(email: String, pass: String): User? =
-        users.firstOrNull { it.email == email.trim().lowercase() }?.takeIf { hash(pass, it.salt) == it.passHash }
+    fun register(
+        name: String, email: String, pass: String, role: String, city: String, phone: String,
+        bg: String, org: String, done: (String?) -> Unit
+    ) {
+        val mail = email.trim().lowercase()
+        when {
+            name.isBlank() || city.isBlank() || phone.isBlank() -> return done("Fill in name, city and phone.")
+            !mail.contains("@") || !mail.contains(".") -> return done("Enter a valid email address.")
+            pass.length < 6 -> return done("Password must be at least 6 characters.")
+            role == "Hospital" && org.isBlank() -> return done("Enter the hospital name.")
+            users.any { it.email == mail } -> return done("An account with this email already exists.")
+        }
+        val u = addUser(name, mail, pass, role, city, phone, if (role == "Donor") bg else "", if (role == "Hospital") org else "")
+        notify(u.id, "Welcome to BloodLink. An admin will verify your account shortly.")
+        users.filter { it.role == "Admin" }.forEach { notify(it.id, "New ${role.lowercase()} waiting for verification: ${u.displayName}") }
+        save()
+        setSession(u.id)
+        done(null)
+    }
 
-    fun setVerified(id: Long, v: Boolean) {
+    fun login(email: String, pass: String, done: (String?) -> Unit) {
+        val u = users.firstOrNull { it.email == email.trim().lowercase() }?.takeIf { hash(pass, it.salt) == it.passHash }
+        if (u == null) done("Email or password is incorrect.") else { setSession(u.id); done(null) }
+    }
+
+    fun signOut() = setSession(null)
+
+    private fun setSession(id: String?) { uid = id; prefs.edit().putString("session", id).apply() }
+
+    fun setVerified(id: String, v: Boolean) {
         updateUser(id) { it.copy(verified = v) }
         notify(id, if (v) "Your account has been verified. You can now use all features." else "Your verification was removed by the admin.")
         save()
     }
 
-    fun setAvailable(id: Long, v: Boolean) { updateUser(id) { it.copy(available = v) }; save() }
+    fun setAvailable(id: String, v: Boolean) { updateUser(id) { it.copy(available = v) }; save() }
+    fun setPhoto(photo: String) { uid?.let { id -> updateUser(id) { it.copy(photo = photo) }; save() } }
+    fun updateProfile(id: String, name: String, phone: String, city: String, org: String, bg: String) {
+        updateUser(id) { it.copy(name = name.trim(), phone = phone.trim(), city = city.trim(), org = org.trim(), bloodGroup = bg) }
+        save()
+    }
 
     // ---- requests
     fun postRequest(h: User, bg: String, units: Int, urgency: String, contact: String, note: String): Int {
-        val r = BloodReq(newId(), h.id, h.org.ifBlank { h.name }, bg, units, urgency, h.city, contact.trim(), note.trim(), "Open", created = now())
+        val r = BloodReq(newId(), h.id, h.displayName, bg, units, urgency, h.city, contact.trim(), note.trim(), "Open", "", now(), 0L)
         requests.add(r)
         val matches = matchingDonors(r)
         matches.forEach { notify(it.id, "$urgency: $bg needed at ${r.hospitalName}, ${r.city} ($units unit(s)). Open the app to accept.") }
-        notify(h.id, "Request #${r.id} posted. ${matches.size} eligible donor(s) alerted.")
+        notify(h.id, "Request #${r.shortId} posted. ${matches.size} eligible donor(s) alerted.")
         save()
         return matches.size
     }
 
-    fun accept(donorId: Long, reqId: Long): String? {
-        val d = users.firstOrNull { it.id == donorId } ?: return "Account not found."
-        val r = requests.firstOrNull { it.id == reqId } ?: return "Request not found."
-        if (r.status != "Open") return "This request is no longer open."
-        if (!d.verified) return "Your account is not verified yet."
-        if (!isEligible(d)) return "You can donate again after the 90-day gap."
-        updateReq(reqId) { it.copy(status = "Accepted", donorId = donorId) }
-        notify(r.hospitalId, "${d.name} (${d.phone}) accepted your ${r.bloodGroup} request #${r.id}.")
-        notify(donorId, "You accepted request #${r.id} at ${r.hospitalName}. Contact: ${r.contact}")
+    fun accept(me: User, r: BloodReq, done: (String?) -> Unit) {
+        val cur = requests.firstOrNull { it.id == r.id } ?: return done("Request not found.")
+        if (cur.status != "Open") return done("This request is no longer open.")
+        if (!me.verified) return done("Your account is not verified yet.")
+        if (!isEligible(me)) return done("You can donate again after the 90-day gap.")
+        updateReq(r.id) { it.copy(status = "Accepted", donorId = me.id) }
+        notify(r.hospitalId, "${me.name} (${me.phone}) accepted your ${r.bloodGroup} request #${r.shortId}.")
+        notify(me.id, "You accepted request #${r.shortId} at ${r.hospitalName}. Contact: ${r.contact}")
         save()
-        return null
+        done(null)
     }
 
-    fun fulfil(reqId: Long) {
-        val r = requests.firstOrNull { it.id == reqId } ?: return
+    fun fulfil(r: BloodReq) {
         if (r.status != "Accepted") return
         val t = now()
-        updateReq(reqId) { it.copy(status = "Fulfilled", closed = t) }
-        donations.add(Donation(newId(), r.donorId, r.id, t, 1, r.hospitalName))
+        updateReq(r.id) { it.copy(status = "Fulfilled", closed = t) }
+        donations.add(Donation(newId(), r.donorId, r.id, t, r.hospitalName))
         updateUser(r.donorId) { it.copy(lastDonation = t) }
         notify(r.donorId, "Thank you for donating at ${r.hospitalName}. You can donate again from ${fmt(t + GAP_DAYS * DAY)}.")
-        notify(r.hospitalId, "Request #${r.id} marked fulfilled.")
+        notify(r.hospitalId, "Request #${r.shortId} marked fulfilled.")
         save()
     }
 
-    fun cancel(reqId: Long) {
-        val r = requests.firstOrNull { it.id == reqId } ?: return
-        if (r.status != "Open" && r.status != "Accepted") return
-        updateReq(reqId) { it.copy(status = "Cancelled", closed = now()) }
-        if (r.donorId != 0L) notify(r.donorId, "Request #${r.id} at ${r.hospitalName} was cancelled. No need to go.")
-        notify(r.hospitalId, "Request #${r.id} cancelled.")
+    fun cancel(r: BloodReq) {
+        if (!r.active) return
+        updateReq(r.id) { it.copy(status = "Cancelled", closed = now()) }
+        notify(r.donorId, "Request #${r.shortId} at ${r.hospitalName} was cancelled. No need to go.")
+        notify(r.hospitalId, "Request #${r.shortId} cancelled.")
         save()
+    }
+
+    /** Fills the app with sample people and requests, handy for a demo. */
+    fun seedDemo(): Boolean {
+        if (users.any { it.email == "rahul@demo.blood" }) return false
+        val t = now()
+        val d1 = addUser("Rahul Patil", "rahul@demo.blood", "demo123", "Donor", "Pune", "9876500001", "O+", "", true, t - 120 * DAY)
+        addUser("Sneha Kulkarni", "sneha@demo.blood", "demo123", "Donor", "Pune", "9876500002", "A+", "", true)
+        addUser("Amit Shah", "amit@demo.blood", "demo123", "Donor", "Pune", "9876500003", "B+", "", true)
+        addUser("Priya Nair", "priya@demo.blood", "demo123", "Donor", "Pune", "9876500004", "O-", "", true, t - 20 * DAY)
+        addUser("Vikram Joshi", "vikram@demo.blood", "demo123", "Donor", "Mumbai", "9876500005", "AB+", "", false)
+        val h1 = addUser("Dr. Mehta", "sahyadri@demo.blood", "demo123", "Hospital", "Pune", "9876500101", "", "Sahyadri Hospital", true)
+        val h2 = addUser("Dr. Rao", "ruby@demo.blood", "demo123", "Hospital", "Pune", "9876500102", "", "Ruby Hall Clinic", true)
+        requests.add(BloodReq(newId(), h1.id, "Sahyadri Hospital", "O+", 2, "Critical", "Pune", "9876500101", "Surgery at 6 PM, Ward 4", "Open", "", t - 30 * 60_000L, 0L))
+        requests.add(BloodReq(newId(), h2.id, "Ruby Hall Clinic", "A+", 1, "Urgent", "Pune", "9876500102", "Platelet support needed", "Open", "", t - 3 * 3_600_000L, 0L))
+        requests.add(BloodReq(newId(), h2.id, "Ruby Hall Clinic", "B+", 3, "Normal", "Pune", "9876500102", "Planned transfusion tomorrow", "Open", "", t - 8 * 3_600_000L, 0L))
+        donations.add(Donation(newId(), d1.id, "", t - 120 * DAY, "Ruby Hall Clinic"))
+        save()
+        return true
     }
 
     // ---- helpers
-    private fun notify(userId: Long, msg: String) { notices.add(Notice(newId(), userId, msg, now())) }
-    private fun updateUser(id: Long, f: (User) -> User) { val i = users.indexOfFirst { it.id == id }; if (i >= 0) users[i] = f(users[i]) }
-    private fun updateReq(id: Long, f: (BloodReq) -> BloodReq) { val i = requests.indexOfFirst { it.id == id }; if (i >= 0) requests[i] = f(requests[i]) }
+    private fun notify(userId: String, msg: String) {
+        if (userId.isNotBlank()) notices.add(Notice(newId(), userId, msg, now()))
+    }
+    private fun updateUser(id: String, f: (User) -> User) { val i = users.indexOfFirst { it.id == id }; if (i >= 0) users[i] = f(users[i]) }
+    private fun updateReq(id: String, f: (BloodReq) -> BloodReq) { val i = requests.indexOfFirst { it.id == id }; if (i >= 0) requests[i] = f(requests[i]) }
 
-    // ---- persistence (JSON in SharedPreferences)
+    // ---- storage (JSON in SharedPreferences)
     private fun save() {
         val o = JSONObject()
-        o.put("nextId", nextId)
         o.put("users", JSONArray().apply {
             users.forEach { u ->
                 put(JSONObject().put("id", u.id).put("name", u.name).put("email", u.email).put("hash", u.passHash)
                     .put("salt", u.salt).put("role", u.role).put("city", u.city).put("phone", u.phone)
                     .put("bg", u.bloodGroup).put("last", u.lastDonation).put("avail", u.available)
-                    .put("verified", u.verified).put("org", u.org))
+                    .put("verified", u.verified).put("org", u.org).put("photo", u.photo).put("joined", u.joined))
             }
         })
         o.put("requests", JSONArray().apply {
@@ -229,8 +377,7 @@ class Repo(ctx: Context) {
         })
         o.put("donations", JSONArray().apply {
             donations.forEach { d ->
-                put(JSONObject().put("id", d.id).put("donor", d.donorId).put("req", d.requestId).put("date", d.date)
-                    .put("units", d.units).put("hname", d.hospitalName))
+                put(JSONObject().put("id", d.id).put("donor", d.donorId).put("req", d.requestId).put("date", d.date).put("hname", d.hospitalName))
             }
         })
         o.put("notices", JSONArray().apply {
@@ -242,60 +389,62 @@ class Repo(ctx: Context) {
     private fun load() {
         val raw = prefs.getString("db", null) ?: return
         val o = try { JSONObject(raw) } catch (e: Exception) { return }
-        nextId = o.optLong("nextId", 1L)
         o.optJSONArray("users")?.eachObj {
-            users.add(User(it.optLong("id"), it.optString("name"), it.optString("email"), it.optString("hash"),
+            users.add(User(it.optString("id"), it.optString("name"), it.optString("email"), it.optString("hash"),
                 it.optString("salt"), it.optString("role"), it.optString("city"), it.optString("phone"),
                 it.optString("bg"), it.optLong("last"), it.optBoolean("avail", true), it.optBoolean("verified"),
-                it.optString("org")))
+                it.optString("org"), it.optString("photo"), it.optLong("joined")))
         }
         o.optJSONArray("requests")?.eachObj {
-            requests.add(BloodReq(it.optLong("id"), it.optLong("hid"), it.optString("hname"), it.optString("bg"),
+            requests.add(BloodReq(it.optString("id"), it.optString("hid"), it.optString("hname"), it.optString("bg"),
                 it.optInt("units", 1), it.optString("urg"), it.optString("city"), it.optString("contact"),
-                it.optString("note"), it.optString("status"), it.optLong("donor"), it.optLong("created"), it.optLong("closed")))
+                it.optString("note"), it.optString("status"), it.optString("donor"), it.optLong("created"), it.optLong("closed")))
         }
         o.optJSONArray("donations")?.eachObj {
-            donations.add(Donation(it.optLong("id"), it.optLong("donor"), it.optLong("req"), it.optLong("date"),
-                it.optInt("units", 1), it.optString("hname")))
+            donations.add(Donation(it.optString("id"), it.optString("donor"), it.optString("req"), it.optLong("date"), it.optString("hname")))
         }
         o.optJSONArray("notices")?.eachObj {
-            notices.add(Notice(it.optLong("id"), it.optLong("uid"), it.optString("msg"), it.optLong("time")))
+            notices.add(Notice(it.optString("id"), it.optString("uid"), it.optString("msg"), it.optLong("time")))
         }
     }
 }
 
-// ---------------------------------------------------------------- activity
+object RepoHolder { var repo: Repo? = null }
+
+// ================================================================ activity
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = 0xFF5C0610.toInt()
-        val repo = Repo(applicationContext)
+        val repo = RepoHolder.repo ?: Repo(applicationContext).also { RepoHolder.repo = it }
         setContent {
-            MaterialTheme(colorScheme = AppColors) {
-                Surface(Modifier.fillMaxSize(), color = Bg) { App(repo) }
+            val dark = when (repo.theme) { "Dark" -> true; "Light" -> false; else -> isSystemInDarkTheme() }
+            val colors = if (dark) DarkColors else LightColors
+            val view = LocalView.current
+            SideEffect {
+                window.statusBarColor = colors.background.toArgb()
+                window.navigationBarColor = colors.surface.toArgb()
+                val ctrl = WindowCompat.getInsetsController(window, view)
+                ctrl.isAppearanceLightStatusBars = !dark
+                ctrl.isAppearanceLightNavigationBars = !dark
+            }
+            MaterialTheme(colorScheme = colors) {
+                Surface(Modifier.fillMaxSize(), color = colors.background) { App(repo) }
             }
         }
     }
 }
 
-fun toast(ctx: Context, msg: String) = Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
-
 @Composable
 fun App(repo: Repo) {
-    var uid by remember { mutableLongStateOf(repo.sessionId) }
-    val me = repo.users.firstOrNull { it.id == uid }
-    if (me == null) {
-        AuthScreen(repo) { uid = it.id; repo.sessionId = it.id }
-    } else {
-        HomeScreen(repo, me) { uid = 0L; repo.sessionId = 0L }
-    }
+    val me = repo.users.firstOrNull { it.id == repo.uid }
+    if (me == null) AuthScreen(repo) else HomeScreen(repo, me)
 }
 
-// ---------------------------------------------------------------- auth
+// ================================================================ auth
 
 @Composable
-fun AuthScreen(repo: Repo, onLogin: (User) -> Unit) {
+fun AuthScreen(repo: Repo) {
     val ctx = LocalContext.current
     var register by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf("") }
@@ -306,13 +455,22 @@ fun AuthScreen(repo: Repo, onLogin: (User) -> Unit) {
     var org by remember { mutableStateOf("") }
     var role by remember { mutableStateOf("Donor") }
     var bg by remember { mutableStateOf("O+") }
+    val done: (String?) -> Unit = { err -> if (err != null) toast(ctx, err) }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        AuthHero()
+        Box(
+            Modifier.fillMaxWidth()
+                .background(Brush.verticalGradient(listOf(Deep, Crimson)))
+                .padding(start = 28.dp, top = 56.dp, end = 28.dp, bottom = 40.dp)
+        ) {
+            Column {
+                Text("BloodLink", color = Color.White, fontSize = 42.sp, fontWeight = FontWeight.Black, letterSpacing = (-1.5).sp)
+                Spacer(Modifier.height(6.dp))
+                Text("Find a verified donor in minutes, not hours.", color = Color.White.copy(alpha = 0.85f), fontSize = 16.sp)
+            }
+        }
         Column(Modifier.padding(24.dp)) {
-            Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color(0xFFEDEDF0)).padding(4.dp)
-            ) {
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(cs.surfaceVariant).padding(4.dp)) {
                 Seg("Sign in", !register, Modifier.weight(1f)) { register = false }
                 Seg("Create account", register, Modifier.weight(1f)) { register = true }
             }
@@ -333,58 +491,66 @@ fun AuthScreen(repo: Repo, onLogin: (User) -> Unit) {
             Field("Password", pass, { pass = it }, KeyboardType.Password, password = true)
             Spacer(Modifier.height(14.dp))
             MainButton(if (register) "Create account" else "Sign in") {
-                if (register) {
-                    val err = repo.register(name, email, pass, role, city, phone, bg, org)
-                    if (err != null) toast(ctx, err) else repo.login(email, pass)?.let(onLogin)
-                } else {
-                    val u = repo.login(email, pass)
-                    if (u == null) toast(ctx, "Email or password is incorrect.") else onLogin(u)
-                }
+                if (register) repo.register(name, email, pass, role, city, phone, bg, org, done)
+                else repo.login(email, pass, done)
             }
             if (!register) {
                 Spacer(Modifier.height(18.dp))
                 Text(
                     "Admin demo login: admin@blood.app / admin123",
-                    Modifier.fillMaxWidth(), color = Muted, fontSize = 13.sp, textAlign = TextAlign.Center
+                    Modifier.fillMaxWidth(), color = cs.onSurfaceVariant, fontSize = 13.sp, textAlign = TextAlign.Center
                 )
             }
         }
     }
 }
 
-// ---------------------------------------------------------------- home + navigation
+// ================================================================ home + navigation
 
 @Composable
-fun HomeScreen(repo: Repo, me: User, onLogout: () -> Unit) {
+fun HomeScreen(repo: Repo, me: User) {
+    val total = repo.notices.count { it.userId == me.id }
+    var seen by remember(me.id) { mutableIntStateOf(total) }
+    val unread = (total - seen).coerceAtLeast(0)
     val tabs: List<Pair<String, ImageVector>> = when (me.role) {
-        "Admin" -> listOf("Overview" to Icons.Filled.Home, "Verify" to Icons.Filled.CheckCircle, "Requests" to Icons.Filled.Favorite)
-        "Hospital" -> listOf("Requests" to Icons.Filled.Favorite, "New" to Icons.Filled.Add, "Alerts" to Icons.Filled.Notifications)
-        else -> listOf("Requests" to Icons.Filled.Favorite, "Profile" to Icons.Filled.Person, "Alerts" to Icons.Filled.Notifications)
+        "Admin" -> listOf("Overview" to Icons.Filled.Home, "Members" to Icons.Filled.Person, "Requests" to Icons.Filled.Favorite, "Profile" to Icons.Filled.AccountCircle)
+        "Hospital" -> listOf("Requests" to Icons.Filled.Favorite, "New" to Icons.Filled.Add, "Alerts" to Icons.Filled.Notifications, "Profile" to Icons.Filled.AccountCircle)
+        else -> listOf("Requests" to Icons.Filled.Favorite, "Alerts" to Icons.Filled.Notifications, "Profile" to Icons.Filled.AccountCircle)
     }
     var tab by remember(me.id) { mutableIntStateOf(0) }
+    val current = tabs[tab].first
+    LaunchedEffect(current, total) { if (current == "Alerts") seen = total }
 
     Scaffold(
-        containerColor = Bg,
+        containerColor = cs.background,
         topBar = {
             TopAppBar(
                 title = {
                     Column {
-                        Text(tabs[tab].first, fontWeight = FontWeight.Bold, fontSize = 22.sp)
-                        Text("${me.name}, ${me.role.lowercase()}", fontSize = 13.sp, color = Muted)
+                        Text(current, fontWeight = FontWeight.Bold, fontSize = 24.sp)
+                        Text("${me.displayName}, ${me.role.lowercase()}", fontSize = 13.sp, color = cs.onSurfaceVariant)
                     }
                 },
-                actions = { IconButton(onClick = onLogout) { Icon(Icons.Filled.ExitToApp, "Sign out", tint = Muted) } },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = Bg)
+                actions = {
+                    Box(Modifier.padding(end = 12.dp).clip(CircleShape).clickable { tab = tabs.lastIndex }) { Avatar(me, 38.dp) }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = cs.background, titleContentColor = cs.onBackground)
             )
         },
         bottomBar = {
-            NavigationBar(containerColor = Color.White) {
+            NavigationBar(containerColor = cs.surface) {
                 tabs.forEachIndexed { i, (label, icon) ->
                     NavigationBarItem(
                         selected = tab == i, onClick = { tab = i },
-                        icon = { Icon(icon, label) }, label = { Text(label) },
+                        icon = {
+                            if (label == "Alerts" && unread > 0) BadgedBox(badge = { Badge { Text("${minOf(unread, 99)}") } }) { Icon(icon, label) }
+                            else Icon(icon, label)
+                        },
+                        label = { Text(label) },
                         colors = NavigationBarItemDefaults.colors(
-                            indicatorColor = Soft, selectedIconColor = Crimson, selectedTextColor = Crimson
+                            indicatorColor = cs.primaryContainer, selectedIconColor = cs.primary,
+                            selectedTextColor = cs.primary, unselectedIconColor = cs.onSurfaceVariant,
+                            unselectedTextColor = cs.onSurfaceVariant
                         )
                     )
                 }
@@ -392,23 +558,30 @@ fun HomeScreen(repo: Repo, me: User, onLogout: () -> Unit) {
         }
     ) { pad ->
         Box(Modifier.padding(pad).fillMaxSize()) {
-            when (me.role) {
-                "Admin" -> when (tab) { 0 -> AdminOverview(repo); 1 -> VerifyScreen(repo); else -> AllRequests(repo) }
-                "Hospital" -> when (tab) { 0 -> HospitalRequests(repo, me); 1 -> NewRequest(repo, me) { tab = 0 }; else -> Alerts(repo, me) }
-                else -> when (tab) { 0 -> DonorRequests(repo, me); 1 -> DonorProfile(repo, me); else -> Alerts(repo, me) }
+            when (current) {
+                "Overview" -> AdminOverview(repo)
+                "Members" -> MembersScreen(repo)
+                "Requests" -> when (me.role) {
+                    "Admin" -> AllRequests(repo)
+                    "Hospital" -> HospitalRequests(repo, me)
+                    else -> DonorRequests(repo, me)
+                }
+                "New" -> NewRequest(repo, me) { tab = 0 }
+                "Alerts" -> Alerts(repo, me)
+                else -> ProfileScreen(repo, me)
             }
         }
     }
 }
 
-// ---------------------------------------------------------------- donor
+// ================================================================ donor
 
 @Composable
 fun DonorRequests(repo: Repo, me: User) {
     val ctx = LocalContext.current
     val mine = repo.requests.filter { it.donorId == me.id && it.status == "Accepted" }
     val open = repo.requests
-        .filter { it.status == "Open" && it.bloodGroup == me.bloodGroup && it.city.trim().equals(me.city.trim(), true) }
+        .filter { it.status == "Open" && canGive(me.bloodGroup, it.bloodGroup) && it.city.trim().equals(me.city.trim(), true) }
         .sortedWith(reqOrder)
     val canAccept = me.verified && repo.isEligible(me)
 
@@ -417,16 +590,23 @@ fun DonorRequests(repo: Repo, me: User) {
         if (!me.verified) item { Banner("Your account is waiting for admin verification. You can accept requests once verified.") }
         if (mine.isNotEmpty()) {
             item { SectionTitle("You accepted") }
-            items(mine) { r -> RequestCard(r, "Hospital contact: ${r.contact}") }
+            items(mine) { r ->
+                RequestCard(r, "Hospital contact: ${r.contact}") {
+                    Button(onClick = { dial(ctx, r.contact) }, shape = RoundedCornerShape(12.dp)) {
+                        Icon(Icons.Filled.Call, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Call hospital")
+                    }
+                }
+            }
         }
-        item { SectionTitle("${me.bloodGroup} requests in ${me.city}") }
-        if (open.isEmpty()) item { Empty("No open requests match you right now. You'll get an alert when one does.") }
+        item { SectionTitle("You can help in ${me.city}") }
+        if (open.isEmpty()) item { Empty("No open requests match you right now. Check back soon.") }
         items(open) { r ->
-            RequestCard(r) {
+            RequestCard(r, if (r.bloodGroup != me.bloodGroup) "Your ${me.bloodGroup} blood is compatible" else null) {
+                IconButton(onClick = { shareText(ctx, requestText(r)) }) { Icon(Icons.Filled.Share, "Share", tint = cs.onSurfaceVariant) }
                 Button(
-                    onClick = { toast(ctx, repo.accept(me.id, r.id) ?: "Accepted. The hospital has your number.") },
+                    onClick = { repo.accept(me, r) { err -> toast(ctx, err ?: "Accepted. The hospital has your number.") } },
                     enabled = canAccept, shape = RoundedCornerShape(12.dp)
-                ) { Text("Accept request") }
+                ) { Text("Accept") }
             }
         }
     }
@@ -435,63 +615,61 @@ fun DonorRequests(repo: Repo, me: User) {
 @Composable
 fun DonorHero(repo: Repo, me: User) {
     val eligible = repo.isEligible(me)
+    val msLeft = if (me.lastDonation == 0L) 0L else (repo.nextEligible(me) - now()).coerceAtLeast(0L)
+    val daysLeft = (msLeft + DAY - 1) / DAY
     val status = when {
         !me.available -> "You're marked unavailable"
         eligible -> "Eligible to donate"
-        else -> "Eligible again on ${fmt(repo.nextEligible(me))}"
+        else -> "Eligible again in $daysLeft day(s)"
     }
+    val progress = if (me.lastDonation == 0L) 1f else (1f - msLeft.toFloat() / (GAP_DAYS * DAY)).coerceIn(0f, 1f)
     Box(
-        Modifier.padding(16.dp).fillMaxWidth().clip(RoundedCornerShape(24.dp))
-                        .heroArt().padding(22.dp)
+        Modifier.padding(16.dp).fillMaxWidth().clip(RoundedCornerShape(26.dp))
+            .background(Brush.linearGradient(listOf(Deep, Crimson))).padding(22.dp)
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(me.bloodGroup, color = Color.White, fontSize = 56.sp, fontWeight = FontWeight.Black, letterSpacing = (-2).sp)
-                Text(status, color = Color.White.copy(alpha = 0.9f), fontSize = 15.sp)
-            }
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Switch(
-                    checked = me.available, onCheckedChange = { repo.setAvailable(me.id, it) },
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = Crimson, checkedTrackColor = Color.White,
-                        uncheckedThumbColor = Color.White, uncheckedTrackColor = Color.White.copy(alpha = 0.25f),
-                        uncheckedBorderColor = Color.White.copy(alpha = 0.5f)
+        Column {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Your blood group", color = Color.White.copy(alpha = 0.75f), fontSize = 13.sp)
+                    Text(me.bloodGroup, color = Color.White, fontSize = 60.sp, fontWeight = FontWeight.Black, letterSpacing = (-2).sp)
+                    Text(status, color = Color.White.copy(alpha = 0.92f), fontSize = 15.sp)
+                }
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Switch(
+                        checked = me.available, onCheckedChange = { repo.setAvailable(me.id, it) },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Crimson, checkedTrackColor = Color.White,
+                            uncheckedThumbColor = Color.White, uncheckedTrackColor = Color.White.copy(alpha = 0.25f),
+                            uncheckedBorderColor = Color.White.copy(alpha = 0.5f)
+                        )
                     )
-                )
-                Text("Available", color = Color.White, fontSize = 12.sp)
+                    Text("Available", color = Color.White, fontSize = 12.sp)
+                }
             }
+            Spacer(Modifier.height(14.dp))
+            Box(Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)).background(Color.White.copy(alpha = 0.25f))) {
+                Box(Modifier.fillMaxHeight().fillMaxWidth(progress).clip(RoundedCornerShape(3.dp)).background(Color.White))
+            }
+            Spacer(Modifier.height(6.dp))
+            Text("Can give to: ${CAN_GIVE[me.bloodGroup]?.joinToString(", ") ?: ""}", color = Color.White.copy(alpha = 0.8f), fontSize = 12.sp)
         }
     }
 }
 
-@Composable
-fun DonorProfile(repo: Repo, me: User) {
-    val history = repo.donations.filter { it.donorId == me.id }.sortedByDescending { it.date }
-    LazyColumn(contentPadding = PaddingValues(bottom = 20.dp)) {
-        item { ProfileCard(me) }
-        item {
-            Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Stat("Donations", history.size.toString(), Modifier.weight(1f))
-                Stat("Last donated", if (me.lastDonation == 0L) "Never" else fmt(me.lastDonation), Modifier.weight(1f))
-            }
-        }
-        item { SectionTitle("Donation history") }
-        if (history.isEmpty()) item { Empty("Your donations will appear here after a hospital marks a request fulfilled.") }
-        items(history) { d -> ListRow(Icons.Filled.Favorite, d.hospitalName, "${fmt(d.date)}, ${d.units} unit") }
-    }
-}
-
-// ---------------------------------------------------------------- hospital
+// ================================================================ hospital
 
 @Composable
 fun HospitalRequests(repo: Repo, me: User) {
     val ctx = LocalContext.current
-    val list = repo.requests.filter { it.hospitalId == me.id }.sortedWith(
-        compareBy<BloodReq>({ if (it.status == "Open" || it.status == "Accepted") 0 else 1 }, { urgencyRank(it.urgency) }, { -it.created })
-    )
+    var filter by remember { mutableStateOf("Active") }
+    val list = repo.requests.filter { it.hospitalId == me.id }.filter {
+        filter == "All" || (filter == "Active" && it.active) || (filter == "Closed" && !it.active)
+    }.sortedWith(reqOrder)
+
     LazyColumn(contentPadding = PaddingValues(top = 8.dp, bottom = 20.dp)) {
         if (!me.verified) item { Banner("Your hospital is waiting for admin verification. You can post requests once verified.") }
-        if (list.isEmpty()) item { Empty("No requests yet. Use New to post your first blood request.") }
+        item { Box(Modifier.padding(horizontal = 16.dp)) { ChoiceRow(listOf("Active", "Closed", "All"), filter, perRow = 3) { filter = it } } }
+        if (list.isEmpty()) item { Empty("Nothing here. Tap New to post a blood request.") }
         items(list) { r ->
             val donor = repo.users.firstOrNull { it.id == r.donorId }
             val extra = when {
@@ -500,13 +678,13 @@ fun HospitalRequests(repo: Repo, me: User) {
                 r.status == "Fulfilled" && donor != null -> "Donated by ${donor.name}"
                 else -> null
             }
-            RequestCard(r, extra) {
-                if (r.status == "Open" || r.status == "Accepted") {
-                    OutlinedButton(onClick = { repo.cancel(r.id) }, shape = RoundedCornerShape(12.dp)) { Text("Cancel") }
-                }
-                if (r.status == "Accepted") {
-                    Button(onClick = { repo.fulfil(r.id); toast(ctx, "Marked fulfilled.") }, shape = RoundedCornerShape(12.dp)) {
-                        Text("Mark fulfilled")
+            RequestCard(r, extra, donor.takeIf { r.status != "Open" }) {
+                if (r.status == "Open") IconButton(onClick = { shareText(ctx, requestText(r)) }) { Icon(Icons.Filled.Share, "Share", tint = cs.primary) }
+                if (r.active) OutlinedButton(onClick = { repo.cancel(r) }, shape = RoundedCornerShape(12.dp)) { Text("Cancel") }
+                if (r.status == "Accepted" && donor != null) {
+                    IconButton(onClick = { dial(ctx, donor.phone) }) { Icon(Icons.Filled.Call, "Call donor", tint = cs.primary) }
+                    Button(onClick = { repo.fulfil(r); toast(ctx, "Marked fulfilled.") }, shape = RoundedCornerShape(12.dp)) {
+                        Text("Fulfilled")
                     }
                 }
             }
@@ -526,7 +704,7 @@ fun NewRequest(repo: Repo, me: User, onDone: () -> Unit) {
     if (!me.verified) { Banner("Your hospital must be verified by an admin before you can post requests."); return }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp)) {
-        Text("Posting for ${me.org.ifBlank { me.name }}, ${me.city}", color = Muted, fontSize = 14.sp)
+        Text("Posting for ${me.displayName}, ${me.city}", color = cs.onSurfaceVariant, fontSize = 14.sp)
         Label("Blood group needed")
         ChoiceRow(BLOOD_GROUPS, bg) { bg = it }
         Label("Urgency")
@@ -550,14 +728,16 @@ fun NewRequest(repo: Repo, me: User, onDone: () -> Unit) {
     }
 }
 
-// ---------------------------------------------------------------- admin
+// ================================================================ admin
 
 @Composable
 fun AdminOverview(repo: Repo) {
+    val ctx = LocalContext.current
     val donors = repo.users.filter { it.role == "Donor" }
     val hospitals = repo.users.count { it.role == "Hospital" }
     val pending = repo.users.count { it.role != "Admin" && !it.verified }
-    val active = repo.requests.count { it.status == "Open" || it.status == "Accepted" }
+    val active = repo.requests.count { it.active }
+    val critical = repo.requests.count { it.status == "Open" && it.urgency == "Critical" }
     val fulfilled = repo.requests.filter { it.status == "Fulfilled" }
     val avg = if (fulfilled.isEmpty()) "None yet"
     else String.format(Locale.US, "%.1f hrs", fulfilled.map { (it.closed - it.created) / 3_600_000.0 }.average())
@@ -568,6 +748,7 @@ fun AdminOverview(repo: Repo) {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Stat("Donors", donors.size.toString(), Modifier.weight(1f))
                 Stat("Hospitals", hospitals.toString(), Modifier.weight(1f))
+                Stat("Critical now", critical.toString(), Modifier.weight(1f))
             }
         }
         item {
@@ -582,66 +763,253 @@ fun AdminOverview(repo: Repo) {
                 Stat("Avg. time to fulfil", avg, Modifier.weight(1f))
             }
         }
-        item { Text("Donors by blood group", fontWeight = FontWeight.SemiBold, fontSize = 17.sp, modifier = Modifier.padding(top = 8.dp)) }
         item {
-            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Color.White).padding(16.dp)) {
+            Text("Donors by blood group", fontWeight = FontWeight.SemiBold, fontSize = 17.sp, color = cs.onBackground, modifier = Modifier.padding(top = 8.dp))
+        }
+        item {
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(cs.surface).padding(16.dp)) {
                 BLOOD_GROUPS.forEach { g ->
                     val c = donors.count { it.bloodGroup == g }
                     Row(Modifier.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(g, Modifier.width(44.dp), fontWeight = FontWeight.SemiBold)
-                        Box(Modifier.weight(1f).height(10.dp).clip(RoundedCornerShape(5.dp)).background(Color(0xFFEFEFF2))) {
-                            Box(Modifier.fillMaxHeight().fillMaxWidth(c.toFloat() / maxCount).clip(RoundedCornerShape(5.dp)).background(Crimson))
+                        Text(g, Modifier.width(44.dp), fontWeight = FontWeight.SemiBold, color = cs.onSurface)
+                        Box(Modifier.weight(1f).height(10.dp).clip(RoundedCornerShape(5.dp)).background(cs.surfaceVariant)) {
+                            Box(Modifier.fillMaxHeight().fillMaxWidth(c.toFloat() / maxCount).clip(RoundedCornerShape(5.dp)).background(cs.primary))
                         }
-                        Text("$c", Modifier.width(36.dp), textAlign = TextAlign.End, color = Muted)
+                        Text("$c", Modifier.width(36.dp), textAlign = TextAlign.End, color = cs.onSurfaceVariant)
                     }
                 }
             }
         }
+        item {
+            OutlinedButton(
+                onClick = {
+                    shareText(
+                        ctx,
+                        "BloodLink summary\nDonors: ${donors.size}\nHospitals: $hospitals\nActive requests: $active\n" +
+                            "Fulfilled: ${fulfilled.size}\nAvg. time to fulfil: $avg"
+                    )
+                },
+                modifier = Modifier.fillMaxWidth().height(50.dp), shape = RoundedCornerShape(14.dp)
+            ) {
+                Icon(Icons.Filled.Share, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Share summary report")
+            }
+        }
+        item {
+            OutlinedButton(
+                onClick = { toast(ctx, if (repo.seedDemo()) "Demo data added. Password for demo accounts: demo123" else "Demo data is already loaded.") },
+                modifier = Modifier.fillMaxWidth().height(50.dp), shape = RoundedCornerShape(14.dp)
+            ) { Text("Load demo data") }
+        }
     }
 }
 
 @Composable
-fun VerifyScreen(repo: Repo) {
-    val pending = repo.users.filter { it.role != "Admin" && !it.verified }
-    val verified = repo.users.filter { it.role != "Admin" && it.verified }
+fun MembersScreen(repo: Repo) {
+    val ctx = LocalContext.current
+    var filter by remember { mutableStateOf("All") }
+    var query by remember { mutableStateOf("") }
+    val members = repo.users.filter { it.role != "Admin" }
+    val pending = members.filter { !it.verified }.sortedByDescending { it.joined }
+    val shown = members.filter {
+        it.verified && (filter == "All" || (filter == "Donors" && it.role == "Donor") || (filter == "Hospitals" && it.role == "Hospital")) &&
+            (query.isBlank() || it.displayName.contains(query, true) || it.city.contains(query, true) || it.bloodGroup.equals(query.trim(), true))
+    }.sortedBy { it.displayName.lowercase() }
+
     LazyColumn(contentPadding = PaddingValues(bottom = 20.dp)) {
-        item { SectionTitle("Waiting for verification") }
+        item { SectionTitle("Waiting for verification (${pending.size})") }
         if (pending.isEmpty()) item { Empty("Everyone is verified.") }
         items(pending) { u ->
-            ListRow(if (u.role == "Donor") Icons.Filled.Person else Icons.Filled.Home, u.org.ifBlank { u.name }, userLine(u)) {
-                Button(onClick = { repo.setVerified(u.id, true) }, shape = RoundedCornerShape(12.dp)) { Text("Verify") }
+            UserRow(u) { Button(onClick = { repo.setVerified(u.id, true) }, shape = RoundedCornerShape(12.dp)) { Text("Verify") } }
+        }
+        item { SectionTitle("Verified members") }
+        item {
+            Column(Modifier.padding(horizontal = 16.dp)) {
+                Field("Search name, city or blood group", query, { query = it })
+                ChoiceRow(listOf("All", "Donors", "Hospitals"), filter, perRow = 3) { filter = it }
             }
         }
-        item { SectionTitle("Verified") }
-        if (verified.isEmpty()) item { Empty("No verified users yet.") }
-        items(verified) { u ->
-            ListRow(if (u.role == "Donor") Icons.Filled.Person else Icons.Filled.Home, u.org.ifBlank { u.name }, userLine(u)) {
-                TextButton(onClick = { repo.setVerified(u.id, false) }) { Text("Revoke", color = Muted) }
+        if (shown.isEmpty()) item { Empty("No members found.") }
+        items(shown) { u ->
+            UserRow(u) {
+                IconButton(onClick = { dial(ctx, u.phone) }) { Icon(Icons.Filled.Call, "Call", tint = cs.primary) }
+                TextButton(onClick = { repo.setVerified(u.id, false) }) { Text("Revoke", color = cs.onSurfaceVariant) }
             }
         }
     }
 }
 
-fun userLine(u: User) = if (u.role == "Donor") "Donor ${u.bloodGroup}, ${u.city}, ${u.phone}" else "Hospital, ${u.city}, ${u.phone}"
+@Composable
+fun UserRow(u: User, trailing: @Composable RowScope.() -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp)
+            .clip(RoundedCornerShape(20.dp)).background(cs.surface).padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Avatar(u, 48.dp)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(u.displayName, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = cs.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                if (u.role == "Donor") "Donor ${u.bloodGroup}, ${u.city}" else "Hospital, ${u.city}",
+                fontSize = 13.sp, color = cs.onSurfaceVariant
+            )
+            Text("${u.phone}, joined ${fmt(u.joined)}", fontSize = 12.sp, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        trailing()
+    }
+}
 
 @Composable
 fun AllRequests(repo: Repo) {
-    val list = repo.requests.sortedWith(
-        compareBy<BloodReq>({ if (it.status == "Open" || it.status == "Accepted") 0 else 1 }, { urgencyRank(it.urgency) }, { -it.created })
-    )
+    var query by remember { mutableStateOf("") }
+    var filter by remember { mutableStateOf("Active") }
+    val list = repo.requests.filter {
+        (filter == "All" || (filter == "Active" && it.active) || (filter == "Closed" && !it.active)) &&
+            (query.isBlank() || it.hospitalName.contains(query, true) || it.city.contains(query, true) || it.bloodGroup.equals(query.trim(), true))
+    }.sortedWith(reqOrder)
     LazyColumn(contentPadding = PaddingValues(top = 8.dp, bottom = 20.dp)) {
-        if (list.isEmpty()) item { Empty("No blood requests have been posted yet.") }
+        item {
+            Column(Modifier.padding(horizontal = 16.dp)) {
+                Field("Search hospital, city or blood group", query, { query = it })
+                ChoiceRow(listOf("Active", "Closed", "All"), filter, perRow = 3) { filter = it }
+            }
+        }
+        if (list.isEmpty()) item { Empty("No blood requests found.") }
         items(list) { r ->
-            RequestCard(r) {
-                if (r.status == "Open" || r.status == "Accepted") {
-                    OutlinedButton(onClick = { repo.cancel(r.id) }, shape = RoundedCornerShape(12.dp)) { Text("Cancel") }
-                }
+            val donor = repo.users.firstOrNull { it.id == r.donorId }
+            RequestCard(r, donor?.let { "Donor: ${it.name}, ${it.phone}" }, donor) {
+                if (r.active) OutlinedButton(onClick = { repo.cancel(r) }, shape = RoundedCornerShape(12.dp)) { Text("Cancel") }
             }
         }
     }
 }
 
-// ---------------------------------------------------------------- shared
+// ================================================================ profile (all roles)
+
+@Composable
+fun ProfileScreen(repo: Repo, me: User) {
+    val ctx = LocalContext.current
+    var editing by remember { mutableStateOf(false) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) {
+            val p = encodePhoto(ctx, uri)
+            if (p != null) { repo.setPhoto(p); toast(ctx, "Photo updated.") } else toast(ctx, "Couldn't read that image.")
+        }
+    }
+    val history = repo.donations.filter { it.donorId == me.id }.sortedByDescending { it.date }
+    val badges = listOf("First drop" to 1, "Regular" to 3, "Life saver" to 5, "Hero" to 10)
+
+    if (editing) EditProfileDialog(me, { editing = false }) { name, phone, city, org, bg ->
+        repo.updateProfile(me.id, name, phone, city, org, bg)
+        editing = false
+        toast(ctx, "Profile saved.")
+    }
+
+    LazyColumn(contentPadding = PaddingValues(bottom = 24.dp)) {
+        item {
+            Column(
+                Modifier.padding(16.dp).fillMaxWidth().clip(RoundedCornerShape(26.dp)).background(cs.surface).padding(22.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Box(Modifier.clip(CircleShape).clickable {
+                    picker.launch(PickVisualMediaRequest(mediaType = ActivityResultContracts.PickVisualMedia.ImageOnly))
+                }) {
+                    Avatar(me, 108.dp)
+                    Box(
+                        Modifier.align(Alignment.BottomEnd).size(34.dp).clip(CircleShape).background(cs.primary),
+                        contentAlignment = Alignment.Center
+                    ) { Icon(Icons.Filled.Edit, "Change photo", tint = Color.White, modifier = Modifier.size(18.dp)) }
+                }
+                Spacer(Modifier.height(14.dp))
+                Text(me.displayName, fontWeight = FontWeight.Bold, fontSize = 22.sp, color = cs.onSurface)
+                if (me.role == "Hospital") Text("Contact person: ${me.name}", color = cs.onSurfaceVariant, fontSize = 14.sp)
+                Text(me.email, color = cs.onSurfaceVariant, fontSize = 14.sp)
+                Text("${me.phone}, ${me.city}", color = cs.onSurfaceVariant, fontSize = 14.sp)
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Pill(me.role, cs.primary)
+                    Pill(if (me.verified) "Verified" else "Pending", if (me.verified) Green else Amber)
+                }
+                if (me.role != "Admin") {
+                    Spacer(Modifier.height(12.dp))
+                    TextButton(onClick = { editing = true }) { Text("Edit profile") }
+                }
+            }
+        }
+        if (me.role == "Donor") {
+            item { DonorHero(repo, me) }
+            item {
+                Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Stat("Donations", history.size.toString(), Modifier.weight(1f))
+                    Stat("Lives helped", (history.size * 3).toString(), Modifier.weight(1f))
+                    Stat("Last donated", if (me.lastDonation == 0L) "Never" else fmt(me.lastDonation), Modifier.weight(1f))
+                }
+            }
+            item { SectionTitle("Badges") }
+            item {
+                Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    badges.forEach { (label, need) ->
+                        val got = history.size >= need
+                        Text(
+                            label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center,
+                            color = if (got) Color.White else cs.onSurfaceVariant,
+                            modifier = Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
+                                .background(if (got) cs.primary else cs.surfaceVariant).padding(vertical = 10.dp)
+                        )
+                    }
+                }
+            }
+            item { SectionTitle("Donation history") }
+            if (history.isEmpty()) item { Empty("Your donations appear here after a hospital marks a request fulfilled.") }
+            items(history) { d -> ListRow(Icons.Filled.Favorite, d.hospitalName, fmt(d.date)) }
+        }
+        item { SectionTitle("Appearance") }
+        item {
+            Box(Modifier.padding(horizontal = 16.dp)) {
+                ChoiceRow(listOf("System", "Light", "Dark"), repo.theme, perRow = 3) { repo.updateTheme(it) }
+            }
+        }
+        item {
+            OutlinedButton(
+                onClick = { repo.signOut() },
+                modifier = Modifier.fillMaxWidth().padding(16.dp).height(52.dp),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Icon(Icons.Filled.ExitToApp, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Sign out")
+            }
+        }
+    }
+}
+
+@Composable
+fun EditProfileDialog(me: User, onDismiss: () -> Unit, onSave: (String, String, String, String, String) -> Unit) {
+    var name by remember { mutableStateOf(me.name) }
+    var phone by remember { mutableStateOf(me.phone) }
+    var city by remember { mutableStateOf(me.city) }
+    var org by remember { mutableStateOf(me.org) }
+    var bg by remember { mutableStateOf(me.bloodGroup) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = cs.surface,
+        title = { Text("Edit profile") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Field("Full name", name, { name = it })
+                if (me.role == "Hospital") Field("Hospital name", org, { org = it })
+                Field("Phone", phone, { phone = it }, KeyboardType.Phone)
+                Field("City", city, { city = it })
+                if (me.role == "Donor") {
+                    Label("Blood group")
+                    ChoiceRow(BLOOD_GROUPS, bg) { bg = it }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { onSave(name, phone, city, org, bg) }) { Text("Save") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
+}
+
+// ================================================================ shared components
 
 @Composable
 fun Alerts(repo: Repo, me: User) {
@@ -653,103 +1021,108 @@ fun Alerts(repo: Repo, me: User) {
 }
 
 @Composable
-fun RequestCard(r: BloodReq, extra: String? = null, actions: @Composable RowScope.() -> Unit = {}) {
+fun Avatar(user: User?, size: Dp) {
+    val photo = user?.photo.orEmpty()
+    val bmp = remember(photo) {
+        if (photo.isBlank()) null else try {
+            val bytes = Base64.decode(photo, Base64.DEFAULT)
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+        } catch (e: Exception) { null }
+    }
+    if (bmp != null) {
+        Image(bmp, null, Modifier.size(size).clip(CircleShape), contentScale = ContentScale.Crop)
+    } else {
+        Box(
+            Modifier.size(size).clip(CircleShape).background(Brush.linearGradient(listOf(Deep, Crimson))),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(initials(user?.displayName ?: ""), color = Color.White, fontWeight = FontWeight.Bold, fontSize = (size.value * 0.36f).sp)
+        }
+    }
+}
+
+@Composable
+fun RequestCard(r: BloodReq, extra: String? = null, person: User? = null, actions: @Composable RowScope.() -> Unit = {}) {
+    val critical = r.urgency == "Critical" && r.status == "Open"
     Column(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
-            .clip(RoundedCornerShape(20.dp)).background(Color.White)
-            .border(1.dp, if (r.urgency == "Critical" && r.status == "Open") Crimson.copy(alpha = 0.35f) else Line, RoundedCornerShape(20.dp))
+            .clip(RoundedCornerShape(22.dp)).background(cs.surface)
+            .border(1.dp, if (critical) cs.primary.copy(alpha = 0.5f) else cs.outlineVariant, RoundedCornerShape(22.dp))
             .padding(16.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(54.dp).clip(CircleShape).background(Soft), contentAlignment = Alignment.Center) {
-                Text(r.bloodGroup, color = Crimson, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+            Box(Modifier.size(56.dp).clip(CircleShape).background(cs.primaryContainer), contentAlignment = Alignment.Center) {
+                Text(r.bloodGroup, color = cs.primary, fontWeight = FontWeight.Black, fontSize = 19.sp)
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(r.hospitalName, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
-                Text("${r.units} unit(s) in ${r.city}", color = Muted, fontSize = 13.sp)
+                Text(r.hospitalName, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = cs.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("${r.units} unit(s) in ${r.city}", color = cs.onSurfaceVariant, fontSize = 13.sp)
             }
             Pill(r.urgency, urgencyColor(r.urgency))
         }
         if (r.note.isNotBlank()) {
             Spacer(Modifier.height(10.dp))
-            Text(r.note, fontSize = 14.sp, color = Ink)
+            Text(r.note, fontSize = 14.sp, color = cs.onSurface)
         }
         Spacer(Modifier.height(10.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Pill(r.status, statusColor(r.status))
             Spacer(Modifier.width(8.dp))
-            Text("Posted ${fmtTime(r.created)}", fontSize = 12.sp, color = Muted)
+            Text("#${r.shortId}, ${fmtTime(r.created)}", fontSize = 12.sp, color = cs.onSurfaceVariant)
         }
         if (extra != null) {
-            Spacer(Modifier.height(8.dp))
-            Text(extra, fontSize = 13.sp, color = Deep, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (person != null) { Avatar(person, 26.dp); Spacer(Modifier.width(8.dp)) }
+                Text(extra, fontSize = 13.sp, color = cs.onSurface, fontWeight = FontWeight.Medium)
+            }
         }
         Row(
             Modifier.fillMaxWidth().padding(top = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), content = actions
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+            verticalAlignment = Alignment.CenterVertically, content = actions
         )
     }
 }
 
-fun urgencyColor(u: String) = when (u) { "Critical" -> Color(0xFFC62828); "Urgent" -> Color(0xFFD9822B); else -> Color(0xFF4F7A5A) }
+fun urgencyColor(u: String) = when (u) { "Critical" -> Color(0xFFE5484D); "Urgent" -> Amber; else -> Color(0xFF5FA375) }
 fun statusColor(s: String) = when (s) {
-    "Open" -> Color(0xFF2B5FA8); "Accepted" -> Color(0xFF7A4FB0); "Fulfilled" -> Color(0xFF2E7D4F); else -> Muted
+    "Open" -> Color(0xFF4A86D9); "Accepted" -> Color(0xFF9A6FD0); "Fulfilled" -> Green; else -> Color(0xFF8A8D95)
 }
 
 @Composable
 fun Pill(text: String, color: Color) {
     Text(
         text, color = color, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
-        modifier = Modifier.clip(RoundedCornerShape(50)).background(color.copy(alpha = 0.1f)).padding(horizontal = 10.dp, vertical = 4.dp)
+        modifier = Modifier.clip(RoundedCornerShape(50)).background(color.copy(alpha = 0.14f)).padding(horizontal = 10.dp, vertical = 4.dp)
     )
 }
 
 @Composable
-fun ProfileCard(me: User) {
-    Row(
-        Modifier.padding(16.dp).fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Color.White).padding(18.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(Modifier.size(56.dp).clip(CircleShape).background(Crimson), contentAlignment = Alignment.Center) {
-            Text(me.name.split(" ").filter { it.isNotBlank() }.take(2).joinToString("") { it.first().uppercase() },
-                color = Color.White, fontWeight = FontWeight.Bold, fontSize = 20.sp)
-        }
-        Spacer(Modifier.width(14.dp))
-        Column(Modifier.weight(1f)) {
-            Text(me.name, fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
-            Text(me.email, color = Muted, fontSize = 13.sp)
-            Text("${me.phone}, ${me.city}", color = Muted, fontSize = 13.sp)
-        }
-        Pill(if (me.verified) "Verified" else "Pending", if (me.verified) Color(0xFF2E7D4F) else Color(0xFFD9822B))
-    }
-}
-
-@Composable
 fun Stat(label: String, value: String, modifier: Modifier = Modifier) {
-    Column(modifier.clip(RoundedCornerShape(18.dp)).background(Color.White).padding(16.dp)) {
-        Text(value, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Crimson, maxLines = 1)
+    Column(modifier.clip(RoundedCornerShape(20.dp)).background(cs.surface).padding(16.dp)) {
+        Text(value, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = cs.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Spacer(Modifier.height(2.dp))
-        Text(label, fontSize = 13.sp, color = Muted)
+        Text(label, fontSize = 13.sp, color = cs.onSurfaceVariant)
     }
 }
 
 @Composable
-fun ListRow(icon: ImageVector, title: String, sub: String, trailing: @Composable () -> Unit = {}) {
+fun ListRow(icon: ImageVector, title: String, sub: String) {
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp)
-            .clip(RoundedCornerShape(18.dp)).background(Color.White).padding(14.dp),
+            .clip(RoundedCornerShape(20.dp)).background(cs.surface).padding(14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(Modifier.size(40.dp).clip(CircleShape).background(Soft), contentAlignment = Alignment.Center) {
-            Icon(icon, null, tint = Crimson, modifier = Modifier.size(20.dp))
+        Box(Modifier.size(40.dp).clip(CircleShape).background(cs.primaryContainer), contentAlignment = Alignment.Center) {
+            Icon(icon, null, tint = cs.primary, modifier = Modifier.size(20.dp))
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, fontWeight = FontWeight.Medium, fontSize = 15.sp)
-            Text(sub, fontSize = 12.sp, color = Muted)
+            Text(title, fontWeight = FontWeight.Medium, fontSize = 15.sp, color = cs.onSurface)
+            Text(sub, fontSize = 12.sp, color = cs.onSurfaceVariant)
         }
-        trailing()
     }
 }
 
@@ -764,8 +1137,8 @@ fun Field(
         keyboardOptions = KeyboardOptions(keyboardType = keyboard),
         visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
         colors = OutlinedTextFieldDefaults.colors(
-            focusedBorderColor = Crimson, focusedLabelColor = Crimson, cursorColor = Crimson,
-            unfocusedBorderColor = Line, focusedContainerColor = Color.White, unfocusedContainerColor = Color.White
+            focusedBorderColor = cs.primary, focusedLabelColor = cs.primary, cursorColor = cs.primary,
+            unfocusedBorderColor = cs.outlineVariant, focusedContainerColor = cs.surface, unfocusedContainerColor = cs.surface
         )
     )
 }
@@ -779,12 +1152,12 @@ fun ChoiceRow(options: List<String>, selected: String, perRow: Int = 4, onSelect
                     val sel = o == selected
                     Box(
                         Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
-                            .background(if (sel) Crimson else Color.White)
-                            .border(1.dp, if (sel) Crimson else Line, RoundedCornerShape(12.dp))
+                            .background(if (sel) cs.primary else cs.surface)
+                            .border(1.dp, if (sel) cs.primary else cs.outlineVariant, RoundedCornerShape(12.dp))
                             .clickable { onSelect(o) }.padding(vertical = 12.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(o, color = if (sel) Color.White else Ink, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                        Text(o, color = if (sel) Color.White else cs.onSurface, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                     }
                 }
                 repeat(perRow - row.size) { Spacer(Modifier.weight(1f)) }
@@ -796,11 +1169,11 @@ fun ChoiceRow(options: List<String>, selected: String, perRow: Int = 4, onSelect
 @Composable
 fun Seg(text: String, sel: Boolean, modifier: Modifier, onClick: () -> Unit) {
     Box(
-        modifier.clip(RoundedCornerShape(11.dp)).background(if (sel) Color.White else Color.Transparent)
+        modifier.clip(RoundedCornerShape(11.dp)).background(if (sel) cs.surface else Color.Transparent)
             .clickable(onClick = onClick).padding(vertical = 11.dp),
         contentAlignment = Alignment.Center
     ) {
-        Text(text, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal, color = if (sel) Crimson else Muted)
+        Text(text, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal, color = if (sel) cs.primary else cs.onSurfaceVariant)
     }
 }
 
@@ -812,23 +1185,24 @@ fun MainButton(text: String, onClick: () -> Unit) {
 }
 
 @Composable
-fun Label(text: String) = Text(text, Modifier.padding(top = 12.dp), fontSize = 14.sp, color = Muted, fontWeight = FontWeight.Medium)
+fun Label(text: String) = Text(text, Modifier.padding(top = 12.dp), fontSize = 14.sp, color = cs.onSurfaceVariant, fontWeight = FontWeight.Medium)
 
 @Composable
 fun SectionTitle(text: String) =
-    Text(text, Modifier.padding(start = 20.dp, top = 16.dp, bottom = 6.dp), fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
+    Text(text, Modifier.padding(start = 20.dp, top = 16.dp, bottom = 6.dp), fontWeight = FontWeight.SemiBold, fontSize = 17.sp, color = cs.onBackground)
 
 @Composable
-fun Empty(text: String) = EmptyArt(text)
+fun Empty(text: String) =
+    Text(text, Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 20.dp), color = cs.onSurfaceVariant, textAlign = TextAlign.Center, fontSize = 14.sp)
 
 @Composable
 fun Banner(text: String) {
     Row(
-        Modifier.fillMaxWidth().padding(16.dp).clip(RoundedCornerShape(16.dp)).background(Color(0xFFFFF3E0)).padding(14.dp),
+        Modifier.fillMaxWidth().padding(16.dp).clip(RoundedCornerShape(16.dp)).background(Amber.copy(alpha = 0.15f)).padding(14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(Icons.Filled.Info, null, tint = Color(0xFFB26A00))
+        Icon(Icons.Filled.Info, null, tint = Amber)
         Spacer(Modifier.width(10.dp))
-        Text(text, color = Color(0xFF6E4300), fontSize = 14.sp)
+        Text(text, color = cs.onSurface, fontSize = 14.sp)
     }
 }
