@@ -17,6 +17,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -421,11 +422,12 @@ class MainActivity : ComponentActivity() {
             val dark = when (repo.theme) { "Dark" -> true; "Light" -> false; else -> isSystemInDarkTheme() }
             val colors = if (dark) DarkColors else LightColors
             val view = LocalView.current
+            val loggedOut = repo.uid == null
             SideEffect {
-                window.statusBarColor = colors.background.toArgb()
+                window.statusBarColor = if (loggedOut) 0xFF5C0610.toInt() else colors.background.toArgb()
                 window.navigationBarColor = colors.surface.toArgb()
                 val ctrl = WindowCompat.getInsetsController(window, view)
-                ctrl.isAppearanceLightStatusBars = !dark
+                ctrl.isAppearanceLightStatusBars = !dark && !loggedOut
                 ctrl.isAppearanceLightNavigationBars = !dark
             }
             MaterialTheme(colorScheme = colors) {
@@ -444,6 +446,18 @@ fun App(repo: Repo) {
 // ================================================================ auth
 
 @Composable
+fun TrustChip(icon: ImageVector, text: String, modifier: Modifier = Modifier) {
+    Row(
+        modifier.clip(RoundedCornerShape(50)).background(cs.primaryContainer).padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center
+    ) {
+        Icon(icon, null, tint = cs.primary, modifier = Modifier.size(14.dp))
+        Spacer(Modifier.width(5.dp))
+        Text(text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = cs.onPrimaryContainer, maxLines = 1)
+    }
+}
+
+@Composable
 fun AuthScreen(repo: Repo) {
     val ctx = LocalContext.current
     var register by remember { mutableStateOf(false) }
@@ -458,48 +472,49 @@ fun AuthScreen(repo: Repo) {
     val done: (String?) -> Unit = { err -> if (err != null) toast(ctx, err) }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        Box(
-            Modifier.fillMaxWidth()
-                .background(Brush.verticalGradient(listOf(Deep, Crimson)))
-                .padding(start = 28.dp, top = 56.dp, end = 28.dp, bottom = 40.dp)
-        ) {
-            Column {
-                Text("BloodLink", color = Color.White, fontSize = 42.sp, fontWeight = FontWeight.Black, letterSpacing = (-1.5).sp)
-                Spacer(Modifier.height(6.dp))
-                Text("Find a verified donor in minutes, not hours.", color = Color.White.copy(alpha = 0.85f), fontSize = 16.sp)
-            }
-        }
-        Column(Modifier.padding(24.dp)) {
-            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(cs.surfaceVariant).padding(4.dp)) {
-                Seg("Sign in", !register, Modifier.weight(1f)) { register = false }
-                Seg("Create account", register, Modifier.weight(1f)) { register = true }
-            }
-            Spacer(Modifier.height(16.dp))
-            if (register) {
-                Field("Full name", name, { name = it })
-                Label("I am registering as")
-                ChoiceRow(listOf("Donor", "Hospital"), role, perRow = 2) { role = it }
-                if (role == "Hospital") Field("Hospital name", org, { org = it })
-                if (role == "Donor") {
-                    Label("Blood group")
-                    ChoiceRow(BLOOD_GROUPS, bg) { bg = it }
+        Box(Modifier.fillMaxWidth()) {
+            CuteLoginHero()
+            Column(
+                Modifier.fillMaxWidth().padding(top = 302.dp)
+                    .clip(RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp))
+                    .background(cs.background).padding(24.dp)
+            ) {
+                Row(Modifier.fillMaxWidth().padding(bottom = 18.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TrustChip(Icons.Filled.CheckCircle, "Verified", Modifier.weight(1f))
+                    TrustChip(Icons.Filled.Notifications, "Live alerts", Modifier.weight(1f))
+                    TrustChip(Icons.Filled.Favorite, "Safe gap", Modifier.weight(1f))
                 }
-                Field("City", city, { city = it })
-                Field("Phone", phone, { phone = it }, KeyboardType.Phone)
-            }
-            Field("Email", email, { email = it }, KeyboardType.Email)
-            Field("Password", pass, { pass = it }, KeyboardType.Password, password = true)
-            Spacer(Modifier.height(14.dp))
-            MainButton(if (register) "Create account" else "Sign in") {
-                if (register) repo.register(name, email, pass, role, city, phone, bg, org, done)
-                else repo.login(email, pass, done)
-            }
-            if (!register) {
-                Spacer(Modifier.height(18.dp))
-                Text(
-                    "Admin demo login: admin@blood.app / admin123",
-                    Modifier.fillMaxWidth(), color = cs.onSurfaceVariant, fontSize = 13.sp, textAlign = TextAlign.Center
-                )
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(cs.surfaceVariant).padding(4.dp)) {
+                    Seg("Sign in", !register, Modifier.weight(1f)) { register = false }
+                    Seg("Create account", register, Modifier.weight(1f)) { register = true }
+                }
+                Spacer(Modifier.height(16.dp))
+                if (register) {
+                    Field("Full name", name, { name = it })
+                    Label("I am registering as")
+                    ChoiceRow(listOf("Donor", "Hospital"), role, perRow = 2) { role = it }
+                    if (role == "Hospital") Field("Hospital name", org, { org = it })
+                    if (role == "Donor") {
+                        Label("Blood group")
+                        ChoiceRow(BLOOD_GROUPS, bg) { bg = it }
+                    }
+                    Field("City", city, { city = it })
+                    Field("Phone", phone, { phone = it }, KeyboardType.Phone)
+                }
+                Field("Email", email, { email = it }, KeyboardType.Email)
+                Field("Password", pass, { pass = it }, KeyboardType.Password, password = true)
+                Spacer(Modifier.height(14.dp))
+                MainButton(if (register) "Create account" else "Sign in") {
+                    if (register) repo.register(name, email, pass, role, city, phone, bg, org, done)
+                    else repo.login(email, pass, done)
+                }
+                if (!register) {
+                    Spacer(Modifier.height(18.dp))
+                    Text(
+                        "Admin demo login: admin@blood.app / admin123",
+                        Modifier.fillMaxWidth(), color = cs.onSurfaceVariant, fontSize = 13.sp, textAlign = TextAlign.Center
+                    )
+                }
             }
         }
     }
@@ -558,7 +573,8 @@ fun HomeScreen(repo: Repo, me: User) {
         }
     ) { pad ->
         Box(Modifier.padding(pad).fillMaxSize()) {
-            when (current) {
+            Crossfade(targetState = current, label = "tab") { page ->
+            when (page) {
                 "Overview" -> AdminOverview(repo)
                 "Members" -> MembersScreen(repo)
                 "Requests" -> when (me.role) {
@@ -569,6 +585,7 @@ fun HomeScreen(repo: Repo, me: User) {
                 "New" -> NewRequest(repo, me) { tab = 0 }
                 "Alerts" -> Alerts(repo, me)
                 else -> ProfileScreen(repo, me)
+            }
             }
         }
     }
@@ -627,6 +644,7 @@ fun DonorHero(repo: Repo, me: User) {
         Modifier.padding(16.dp).fillMaxWidth().clip(RoundedCornerShape(26.dp))
             .background(Brush.linearGradient(listOf(Deep, Crimson))).padding(22.dp)
     ) {
+        CuteEcg(Color.White.copy(alpha = 0.16f), Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(64.dp))
         Column {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -1193,7 +1211,14 @@ fun SectionTitle(text: String) =
 
 @Composable
 fun Empty(text: String) =
-    Text(text, Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 20.dp), color = cs.onSurfaceVariant, textAlign = TextAlign.Center, fontSize = 14.sp)
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        CuteDrop(54.dp)
+        Spacer(Modifier.height(6.dp))
+        Text(text, color = cs.onSurfaceVariant, textAlign = TextAlign.Center, fontSize = 14.sp)
+    }
 
 @Composable
 fun Banner(text: String) {
